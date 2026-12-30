@@ -1,0 +1,38 @@
+Dec 29 08:02:11 web-01 sshd[2103]: Accepted publickey for alice from 10.0.0.21 port 50112 ssh2
+Dec 29 08:02:11 web-01 sshd[2106]: pam_unix(sshd:session): session opened for user alice
+Dec 29 08:05:40 web-01 sudo[2109]: alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/systemctl status nginx
+Dec 29 08:17:01 web-01 CRON[2112]: pam_unix(cron:session): session opened for user root
+Dec 29 08:17:02 web-01 CRON[2115]: pam_unix(cron:session): session closed for user root
+Dec 29 08:31:09 web-01 sshd[2118]: Failed password for bob from 10.0.0.34 port 51877 ssh2
+Dec 29 08:31:20 web-01 sshd[2121]: Accepted password for bob from 10.0.0.34 port 51877 ssh2
+Dec 29 08:31:20 web-01 sshd[2124]: pam_unix(sshd:session): session opened for user bob
+Dec 29 08:48:52 web-01 sshd[2127]: pam_unix(sshd:session): session closed for user alice
+Dec 29 09:00:03 web-01 sshd[2130]: Accepted publickey for backup from 10.0.0.5 port 40210 ssh2
+Dec 29 09:00:03 web-01 sshd[2133]: pam_unix(sshd:session): session opened for user backup
+Dec 29 09:01:47 web-01 sshd[2136]: pam_unix(sshd:session): session closed for user backup
+Dec 29 09:12:04 web-01 sshd[2139]: Failed password for invalid user admin from 203.0.113.45 port 42310 ssh2
+Dec 29 09:12:07 web-01 sshd[2142]: Failed password for invalid user test from 203.0.113.45 port 42316 ssh2
+Dec 29 09:12:10 web-01 sshd[2145]: Failed password for root from 203.0.113.45 port 42322 ssh2
+Dec 29 09:12:13 web-01 sshd[2148]: Failed password for root from 203.0.113.45 port 42328 ssh2
+Dec 29 09:12:17 web-01 sshd[2151]: Failed password for invalid user oracle from 203.0.113.45 port 42334 ssh2
+Dec 29 09:12:20 web-01 sshd[2154]: Failed password for deploy from 203.0.113.45 port 42340 ssh2
+Dec 29 09:12:23 web-01 sshd[2157]: Failed password for deploy from 203.0.113.45 port 42346 ssh2
+Dec 29 09:12:27 web-01 sshd[2160]: Failed password for deploy from 203.0.113.45 port 42352 ssh2
+Dec 29 09:12:30 web-01 sshd[2163]: Failed password for deploy from 203.0.113.45 port 42358 ssh2
+Dec 29 09:12:34 web-01 sshd[2166]: Failed password for deploy from 203.0.113.45 port 42364 ssh2
+Dec 29 09:12:37 web-01 sshd[2169]: Failed password for deploy from 203.0.113.45 port 42370 ssh2
+Dec 29 09:12:41 web-01 sshd[2172]: Failed password for deploy from 203.0.113.45 port 42376 ssh2
+Dec 29 09:17:01 web-01 CRON[2175]: pam_unix(cron:session): session opened for user root
+Dec 29 09:17:02 web-01 CRON[2178]: pam_unix(cron:session): session closed for user root
+Dec 29 09:17:26 web-01 sshd[2181]: Accepted password for deploy from 203.0.113.45 port 42398 ssh2
+Dec 29 09:17:26 web-01 sshd[2184]: pam_unix(sshd:session): session opened for user deploy
+Dec 29 09:19:02 web-01 sudo[2187]: deploy : TTY=pts/0 ; PWD=/home/deploy ; USER=root ; COMMAND=/usr/sbin/usermod -aG sudo svc-metrics
+Dec 29 09:19:02 web-01 usermod[2190]: add 'svc-metrics' to group 'sudo'
+Dec 29 09:24:38 web-01 sshd[2193]: pam_unix(sshd:session): session closed for user deploy
+Dec 29 09:40:15 web-01 sshd[2196]: Accepted publickey for alice from 10.0.0.21 port 50466 ssh2
+Dec 29 09:40:15 web-01 sshd[2199]: pam_unix(sshd:session): session opened for user alice
+Dec 29 09:42:30 web-01 sudo[2202]: alice : TTY=pts/0 ; PWD=/home/alice ; USER=root ; COMMAND=/usr/bin/tail /var/log/nginx/error.log
+Dec 29 09:55:08 web-01 sshd[2205]: pam_unix(sshd:session): session closed for user bob
+Dec 29 10:03:44 web-01 sshd[2208]: pam_unix(sshd:session): session closed for user alice
+Dec 29 10:17:01 web-01 CRON[2211]: pam_unix(cron:session): session opened for user root
+Dec 29 10:17:02 web-01 CRON[2214]: pam_unix(cron:session): session closed for user root
