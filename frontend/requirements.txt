@@ -1,3 +1,5 @@
-streamlit
-requests
-python-dotenv
+# Versions verified by the frontend tests; bump deliberately.
+streamlit>=1.68,<1.69
+requests>=2.34.2,<3
+python-dotenv>=1.2.4,<2
+pandas>=3.1.2,<4

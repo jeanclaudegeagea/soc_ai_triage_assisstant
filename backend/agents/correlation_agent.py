@@ -1,10 +1,20 @@
 from typing import Dict, Any, List
 from langchain_core.prompts import PromptTemplate
 from agents.base_agent import BaseAgent
+from services import signatures
+from services.text_utils import UNTRUSTED_NOTICE, wrap_untrusted
 from collections import defaultdict
 from datetime import datetime
+import os
 import re
 import json
+
+_VERDICT_RE = re.compile(
+    r'(?i)"?verdict"?\s*[:=]\s*"?\s*(TRUE[_ ]POSITIVE|FALSE[_ ]POSITIVE)\b'
+)
+_BACKUP_DESTRUCTION_RE = re.compile(
+    r"(?i)(delet|wip|purg|encrypt|vssadmin|disabl|tamper|fail)"
+)
 
 
 class CorrelationAgent(BaseAgent):
@@ -12,7 +22,12 @@ class CorrelationAgent(BaseAgent):
     Agent responsible for correlating events and filtering false positives
     """
 
-    CORRELATION_PROMPT = """You are a SOC analyst expert in event correlation and false positive detection.
+    CORRELATION_PROMPT = (
+        """You are a SOC analyst expert in event correlation and false positive detection.
+
+"""
+        + UNTRUSTED_NOTICE
+        + """
 
 Analyze the following grouped events and determine if they represent true security threats or false positives:
 
@@ -46,6 +61,7 @@ Output rules:
 - Do not add markdown, prose, or code fences.
 - If uncertain, set verdict to FALSE_POSITIVE only with clear evidence; otherwise favor TRUE_POSITIVE with lower confidence and explicit reasoning.
 """
+    )
 
     def __init__(self, llm):
         super().__init__(llm, "CorrelationAgent")
@@ -60,24 +76,27 @@ Output rules:
             ],
         )
 
-        # Known false positive patterns
+        # Known false positive patterns. Each one must match EVERY event in
+        # the group to count; a group that also matches an attack signature is
+        # never auto-classified as benign (see _check_false_positive_patterns).
         self.false_positive_patterns = [
             {
                 "name": "health_checks",
-                "pattern": r"(?i)(health.*check|monitoring|probe|ping)",
-                "description": "Legitimate monitoring activities",
-            },
-            {
-                "name": "scanner_tools",
-                "pattern": r"(?i)(nmap|nessus|qualys|vulnerability.*scan)",
-                "description": "Authorized security scanning",
+                "pattern": r"(?i)(health[-_ ]?check|/healthz?\b|\bliveness\b|\breadiness\b|\bkeepalive\b)",
+                "description": "Legitimate health-check traffic",
             },
             {
                 "name": "automated_backups",
-                "pattern": r"(?i)(backup|snapshot|replication)",
+                "pattern": r"(?i)(\b(scheduled|nightly|daily|weekly|automated) (backup|snapshot|replication)\b|\b(backup|snapshot|replication) (job )?(completed|succeeded|started)\b)",
                 "description": "Scheduled backup operations",
             },
         ]
+
+        # Scanner activity is only "authorized" when it comes from a source
+        # the operator has explicitly approved.
+        self.scanner_pattern = re.compile(
+            r"(?i)(nmap|nessus|qualys|openvas|vulnerability.*scan)"
+        )
 
     def execute(
         self, events: List[str], metadata: Dict[str, Any] = None
@@ -110,7 +129,7 @@ Output rules:
         chain = self.prompt | self.llm
         result = chain.invoke(
             {
-                "events": "\n".join(events),
+                "events": wrap_untrusted("\n".join(events)),
                 "time_info": time_info,
                 "ip_info": ip_info,
                 "pattern_info": pattern_info,
@@ -132,6 +151,9 @@ Output rules:
             "attack_campaign": normalized["attack_campaign"],
             "recommendations": normalized["recommendations"],
             "auto_fp_detection": fp_check,
+            "signature_matches": sorted(
+                {c for e in events for c in signatures.detect_attack_types(e)}
+            ),
             "time_correlation": time_info,
             "ip_correlation": ip_info,
         }
@@ -161,12 +183,14 @@ Output rules:
     ) -> Dict[str, Any]:
         verdict = self._normalize_verdict(str(parsed.get("verdict", "")))
 
+        # Fallback order: an explicit "verdict: X" in non-JSON output, then the
+        # deterministic FP rules. Bare keyword presence is never used, so text
+        # like "this is not a TRUE_POSITIVE" cannot flip the verdict.
         if verdict == "REVIEW_NEEDED":
-            if fp_check.get("likely_false_positive"):
-                verdict = "FALSE_POSITIVE"
-            elif "TRUE_POSITIVE" in (raw_analysis or "").upper():
-                verdict = "TRUE_POSITIVE"
-            elif "FALSE_POSITIVE" in (raw_analysis or "").upper():
+            match = _VERDICT_RE.search(raw_analysis or "")
+            if match:
+                verdict = self._normalize_verdict(match.group(1))
+            elif fp_check.get("likely_false_positive"):
                 verdict = "FALSE_POSITIVE"
 
         confidence = parsed.get("confidence", 0)
@@ -263,14 +287,24 @@ Output rules:
 
         return f"Pattern keywords: {dict(keywords)}"
 
+    def _authorized_scanner_ips(self) -> set:
+        raw = os.getenv("AUTHORIZED_SCANNER_IPS", "")
+        return {ip.strip() for ip in raw.split(",") if ip.strip()}
+
     def _check_false_positive_patterns(self, events: List[str]) -> Dict[str, Any]:
         """Check events against known false positive patterns"""
         detected_fps = []
+        events = [e for e in events if e]
 
-        combined_events = "\n".join(events)
+        if not events:
+            return {"likely_false_positive": False, "detected_patterns": []}
 
         for fp_pattern in self.false_positive_patterns:
-            if re.search(fp_pattern["pattern"], combined_events):
+            if all(re.search(fp_pattern["pattern"], e) for e in events):
+                if fp_pattern["name"] == "automated_backups" and any(
+                    _BACKUP_DESTRUCTION_RE.search(e) for e in events
+                ):
+                    continue
                 detected_fps.append(
                     {
                         "name": fp_pattern["name"],
@@ -278,9 +312,28 @@ Output rules:
                     }
                 )
 
+        approved = self._authorized_scanner_ips()
+        if approved and all(
+            self.scanner_pattern.search(e)
+            and signatures.extract_source_ip(e) in approved
+            for e in events
+        ):
+            detected_fps.append(
+                {
+                    "name": "scanner_tools",
+                    "description": "Security scanning from an approved scanner source (AUTHORIZED_SCANNER_IPS)",
+                }
+            )
+
+        attack_signatures = sorted(
+            {c for e in events for c in signatures.detect_attack_types(e)}
+        )
+        suppressed = bool(detected_fps and attack_signatures)
+
         return {
-            "likely_false_positive": len(detected_fps) > 0,
+            "likely_false_positive": bool(detected_fps) and not suppressed,
             "detected_patterns": detected_fps,
+            "suppressed_by_signatures": attack_signatures if suppressed else [],
         }
 
     def group_related_events(
@@ -313,51 +366,54 @@ Output rules:
                 continue
 
             if ip == "unknown":
-                # Unknown source: keep together only if there are repeated similar signatures
+                # Unknown source: group only repeated similar signatures, and
+                # still honour the time window inside each signature bucket.
                 signature_groups = defaultdict(list)
                 for event in events:
                     signature_groups[self._event_signature(event)].append(event)
-                grouped.extend(
-                    [g for g in signature_groups.values() if len(g) > 1]
-                )
+                for sig_events in signature_groups.values():
+                    if len(sig_events) > 1:
+                        grouped.extend(self._split_by_time(sig_events, window_seconds))
                 continue
 
-            records = []
-            for event in events:
-                records.append(
-                    {
-                        "event": event,
-                        "timestamp": self._extract_timestamp(event),
-                    }
-                )
-
-            with_time = [r for r in records if r["timestamp"] is not None]
-            no_time = [r for r in records if r["timestamp"] is None]
-
-            if with_time:
-                with_time.sort(key=lambda x: x["timestamp"])
-                current_group = [with_time[0]["event"]]
-                last_ts = with_time[0]["timestamp"]
-
-                for record in with_time[1:]:
-                    delta = (record["timestamp"] - last_ts).total_seconds()
-                    if delta <= window_seconds:
-                        current_group.append(record["event"])
-                    else:
-                        if len(current_group) > 1:
-                            grouped.append(current_group)
-                        current_group = [record["event"]]
-                    last_ts = record["timestamp"]
-
-                if len(current_group) > 1:
-                    grouped.append(current_group)
-
-            # Add no-timestamp events as a fallback group if repetitive
-            if len(no_time) > 1:
-                grouped.append([r["event"] for r in no_time])
+            grouped.extend(self._split_by_time(events, window_seconds))
 
         # Sort bigger groups first for better prioritization downstream
         grouped.sort(key=lambda g: len(g), reverse=True)
+        return grouped
+
+    def _split_by_time(self, events: List[str], window_seconds: int) -> List[List[str]]:
+        """Split events into groups whose consecutive timestamps fall within the window."""
+        grouped: List[List[str]] = []
+        records = [
+            {"event": event, "timestamp": self._extract_timestamp(event)}
+            for event in events
+        ]
+        with_time = [r for r in records if r["timestamp"] is not None]
+        no_time = [r for r in records if r["timestamp"] is None]
+
+        if with_time:
+            with_time.sort(key=lambda x: x["timestamp"])
+            current_group = [with_time[0]["event"]]
+            last_ts = with_time[0]["timestamp"]
+
+            for record in with_time[1:]:
+                delta = (record["timestamp"] - last_ts).total_seconds()
+                if delta <= window_seconds:
+                    current_group.append(record["event"])
+                else:
+                    if len(current_group) > 1:
+                        grouped.append(current_group)
+                    current_group = [record["event"]]
+                last_ts = record["timestamp"]
+
+            if len(current_group) > 1:
+                grouped.append(current_group)
+
+        # Add no-timestamp events as a fallback group if repetitive
+        if len(no_time) > 1:
+            grouped.append([r["event"] for r in no_time])
+
         return grouped
 
     def _extract_timestamp(self, event: str):
@@ -370,8 +426,8 @@ Output rules:
             return None
 
     def _extract_primary_ip(self, event: str) -> str:
-        match = re.search(r"\b\d{1,3}(?:\.\d{1,3}){3}\b", event)
-        return match.group() if match else ""
+        # Prefer the address labelled as the source (from=, src=, client ...)
+        return signatures.extract_source_ip(event)
 
     def _event_signature(self, event: str) -> str:
         normalized = event.lower()

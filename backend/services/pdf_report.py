@@ -11,6 +11,23 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
 from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
+from services.roles import is_restricted_role
+
+_IPV4_RE = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b")
+_CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,7}\b", re.IGNORECASE)
+REDACTED_NOTE = "Omitted for this audience (role-based disclosure policy)."
+
+
+def _redact(value: Any) -> Any:
+    """Recursively strip IP addresses and CVE IDs from report data."""
+    if isinstance(value, str):
+        return _CVE_RE.sub("[CVE omitted]", _IPV4_RE.sub("[IP redacted]", value))
+    if isinstance(value, dict):
+        return {k: _redact(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_redact(v) for v in value]
+    return value
+
 
 def _severity_color(severity: str):
     sev = (severity or "").upper()
@@ -46,12 +63,9 @@ def _parse_corr_verdict(corr: Dict[str, Any]) -> str:
     if structured_verdict in ["TRUE_POSITIVE", "FALSE_POSITIVE", "REVIEW_NEEDED"]:
         return structured_verdict.replace("_", " ")
 
-    auto_fp = corr.get("auto_fp_detection", {}).get("likely_false_positive", False)
-    analysis = (corr.get("correlation_analysis") or "").upper()
-    if auto_fp or "FALSE_POSITIVE" in analysis:
+    # No guessing from raw LLM prose ("not a TRUE_POSITIVE" contains both words).
+    if corr.get("auto_fp_detection", {}).get("likely_false_positive", False):
         return "FALSE POSITIVE"
-    if "TRUE_POSITIVE" in analysis:
-        return "TRUE POSITIVE"
     return "REVIEW NEEDED"
 
 
@@ -59,6 +73,10 @@ def build_detailed_soc_pdf(
     report: Dict[str, Any], role: str = "SOC Analyst", full_analysis: Dict[str, Any] | None = None
 ) -> BytesIO:
     full_analysis = full_analysis or {}
+    restricted = is_restricted_role(role)
+    if restricted:
+        report = _redact(report)
+        full_analysis = _redact(full_analysis)
     metrics = full_analysis.get("metrics") or report.get("metrics") or {}
     attack_details: List[Dict[str, Any]] = full_analysis.get("attack_details") or []
     correlation_results: List[Dict[str, Any]] = full_analysis.get("correlation_results") or []
@@ -205,7 +223,7 @@ def build_detailed_soc_pdf(
     elements.append(dist_table)
     elements.append(Spacer(1, 0.12 * inch))
 
-    top_ips = metrics.get("top_ips") or []
+    top_ips = [] if restricted else (metrics.get("top_ips") or [])
     ip_rows = [["Source IP", "Events"]] + [[str(ip), str(count)] for ip, count in top_ips[:10]]
     if len(ip_rows) == 1:
         ip_rows.append(["N/A", "0"])
@@ -222,7 +240,10 @@ def build_detailed_soc_pdf(
             ]
         )
     )
-    elements.append(ip_table)
+    if restricted:
+        elements.append(Paragraph(f"<b>Source IPs:</b> {REDACTED_NOTE}", body_style))
+    else:
+        elements.append(ip_table)
     elements.append(Spacer(1, 0.12 * inch))
 
     # MITRE ATT&CK summary
@@ -266,8 +287,9 @@ def build_detailed_soc_pdf(
             elements.append(Paragraph(f"<b>3.{idx} Attack Entry</b>", subh_style))
             patterns = ", ".join(attack.get("detected_patterns") or ["Unknown"])
             elements.append(Paragraph(f"<b>Detected Patterns:</b> {escape(patterns)}", body_style))
-            elements.append(Paragraph("<b>Log Entry</b>", body_style))
-            elements.append(Paragraph(_safe_lines(str(attack.get("log_entry", "N/A"))), mono_style))
+            if not restricted:
+                elements.append(Paragraph("<b>Log Entry</b>", body_style))
+                elements.append(Paragraph(_safe_lines(str(attack.get("log_entry", "N/A"))), mono_style))
             elements.append(Paragraph("<b>AI Analysis</b>", body_style))
             elements.append(Paragraph(_safe_lines(str(attack.get("analysis", "N/A"))), body_style))
             mitre_map = attack.get("mitre_attack", [])
@@ -377,8 +399,10 @@ def build_detailed_soc_pdf(
     elements.append(Spacer(1, 0.15 * inch))
     elements.append(Paragraph("7. CVE References", h_style))
 
-    if cves:
-        cve_rows = [["CVE ID"]] + [[escape(cve)] for cve in cves]
+    if restricted:
+        elements.append(Paragraph(REDACTED_NOTE, body_style))
+    elif cves:
+        cve_rows = [["CVE ID"]] + [[escape(str(cve))] for cve in cves]
         cve_table = Table(cve_rows, colWidths=[3.0 * inch])
         cve_table.setStyle(
             TableStyle(
@@ -400,7 +424,9 @@ def build_detailed_soc_pdf(
     elements.append(PageBreak())
     elements.append(Paragraph("Appendix A: Suspicious Log Snippets", h_style))
     suspicious = list(dict.fromkeys((metrics.get("error_lines") or []) + (metrics.get("attack_lines") or [])))[:40]
-    if suspicious:
+    if restricted:
+        elements.append(Paragraph(REDACTED_NOTE, body_style))
+    elif suspicious:
         for idx, line in enumerate(suspicious, start=1):
             elements.append(Paragraph(f"<b>A.{idx}</b> {escape(line)}", mono_style))
             if idx % 18 == 0 and idx < len(suspicious):

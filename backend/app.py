@@ -1,12 +1,9 @@
+import logging
+
 from fastapi import FastAPI
 from routers import chat
 
-# At the top of backend/app.py, add this import:
-from services.orchestrator import SOCOrchestrator
-from services.llm import llm  # Your existing LLM instance
-
-# After your app initialization, add:
-orchestrator = SOCOrchestrator(llm)
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 app = FastAPI(
     title="SOC AI Triage Assistant",
@@ -18,7 +15,7 @@ app = FastAPI(
     version="1.0.0",
 )
 
-# Register API routes
+# Register API routes (all require the X-API-Key header, see security.py)
 app.include_router(chat.router, prefix="/api/chat", tags=["SOC AI"])
 
 

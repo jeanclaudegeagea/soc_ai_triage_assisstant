@@ -138,9 +138,11 @@ class MitreMapper:
         for pattern in detected_patterns or []:
             techniques.extend(self.PATTERN_TECHNIQUES.get(pattern, []))
 
-        corpus = "\n".join([log_entry or "", analysis or ""])
+        # Keyword rules run on the log evidence only. The LLM's prose is not
+        # evidence: "no evidence of curl" must not produce a T1059 mapping.
+        # `analysis` is kept in the signature for backward compatibility.
         for regex, technique in self.KEYWORD_TECHNIQUES:
-            if re.search(regex, corpus):
+            if re.search(regex, log_entry or ""):
                 techniques.append(technique)
 
         return self._dedupe_and_rank(techniques)

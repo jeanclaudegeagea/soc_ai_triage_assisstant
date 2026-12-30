@@ -55,7 +55,9 @@ class ReportGenerationAgent(BaseAgent):
         report.append("=" * 80)
         report.append(f"Total Events Analyzed: {metrics.get('event_count', 0)}")
         report.append(f"Event Distribution: {metrics.get('event_distribution', {})}")
-        report.append(f"Unique Source IPs: {len(metrics.get('top_ips', []))}")
+        report.append(
+            f"Unique Source IPs: {metrics.get('unique_ip_count', len(metrics.get('top_ips', [])))}"
+        )
         report.append(f"Error/Attack Events: {len(metrics.get('error_lines', []))}")
         report.append("")
 
@@ -120,16 +122,27 @@ class ReportGenerationAgent(BaseAgent):
         report.append("Based on the analysis, the following actions are recommended:")
         report.append("")
 
-        true_positives = [
-            a for a in attack_details if "TRUE" in a.get("analysis", "").upper()
+        confirmed_groups = [
+            c for c in correlation_results
+            if str(c.get("verdict", "")).upper() == "TRUE_POSITIVE"
+        ]
+        signature_attacks = [a for a in attack_details if a.get("detected_patterns")]
+        review_groups = [
+            c for c in correlation_results
+            if str(c.get("verdict", "")).upper() == "REVIEW_NEEDED"
         ]
 
-        if true_positives:
+        if confirmed_groups or signature_attacks:
             report.append("🔴 CRITICAL ACTIONS:")
             report.append("  1. Block identified malicious IPs immediately")
             report.append("  2. Escalate to incident response team")
             report.append("  3. Review and update firewall rules")
             report.append("  4. Enable additional monitoring on affected systems")
+        elif review_groups:
+            report.append("🟠 REVIEW REQUIRED:")
+            report.append(
+                f"  - {len(review_groups)} correlation group(s) have no confirmed verdict; triage manually"
+            )
         else:
             report.append("✅ No critical threats detected requiring immediate action")
             report.append("  - Continue monitoring")

@@ -7,7 +7,16 @@ from dotenv import load_dotenv
 load_dotenv()
 
 
-API_BASE = os.getenv("API_URL")
+API_BASE = os.getenv("API_URL", "http://localhost:8000/api/chat").rstrip("/")
+API_HEADERS = {"X-API-Key": os.getenv("SOC_API_KEY", "")}
+
+
+def _error_detail(response) -> str:
+    try:
+        body = response.json()
+        return str(body.get("detail") or body.get("message") or body)
+    except ValueError:
+        return response.text[:500]
 
 st.set_page_config(page_title="SOC AI Analysis Assistant", layout="wide")
 
@@ -80,16 +89,31 @@ if analyze_clicked:
     else:
         with st.spinner("🤖 Multi-Agent Analysis in Progress..."):
             # UPDATED: New endpoint for multi-agent orchestrator
-            response = requests.post(
-                f"{API_BASE}/analyze",
-                json={
-                    "logs": logs_content,
-                    "role": role,
-                },
-            )
+            try:
+                response = requests.post(
+                    f"{API_BASE}/analyze",
+                    json={
+                        "logs": logs_content,
+                        "role": role,
+                    },
+                    headers=API_HEADERS,
+                    timeout=600,
+                )
+            except requests.RequestException as exc:
+                response = None
+                st.error(f"Analysis failed: could not reach the backend ({exc.__class__.__name__}).")
 
-        if response.status_code == 200:
-            result = response.json()
+        result = None
+        if response is not None:
+            if response.status_code == 200:
+                result = response.json()
+                if result.get("status") != "success":
+                    st.error(f"Analysis failed: {result.get('message', 'unknown error')}")
+                    result = None
+            else:
+                st.error(f"Analysis failed ({response.status_code}): {_error_detail(response)}")
+
+        if result is not None:
 
             # Store full analysis for detailed view
             st.session_state.full_analysis = result
@@ -100,8 +124,8 @@ if analyze_clicked:
             st.session_state.report = {
                 "severity": result.get("severity", "MEDIUM"),
                 "severity_score": result.get("severity_score", 5),
-                "attack_story": result.get("analysis_summary", "Analysis completed"),
-                "explanation": result.get("analysis_summary", ""),
+                "attack_story": result.get("attack_story", ""),
+                "explanation": result.get("explanation", ""),
                 "potential_impact": result.get(
                     "potential_impact", "See detailed attack analysis below"
                 ),
@@ -124,8 +148,13 @@ if analyze_clicked:
             )
 
             st.success("✅ Analysis Complete!")
-        else:
-            st.error(f"Analysis failed: {response.text}")
+            coverage = result.get("coverage") or {}
+            if coverage.get("not_analyzed"):
+                st.warning(
+                    f"{coverage['not_analyzed']} suspicious entries exceeded the per-entry AI analysis cap "
+                    f"({coverage.get('not_analyzed_with_signatures', 0)} with attack signatures). "
+                    "They are still counted in the severity score."
+                )
 
 
 def fetch_pdf_report(report, role, full_analysis):
@@ -137,11 +166,12 @@ def fetch_pdf_report(report, role, full_analysis):
             "full_analysis": full_analysis,
             "filename": "soc_detailed_security_report.pdf",
         },
+        headers=API_HEADERS,
         timeout=120,
     )
 
     if response.status_code != 200:
-        raise RuntimeError(response.text)
+        raise RuntimeError(_error_detail(response))
 
     return response.content
 
@@ -351,20 +381,26 @@ if st.session_state.report:
         with st.chat_message("assistant"):
             with st.spinner("SOC AI is thinking..."):
                 # UPDATED: New endpoint for multi-agent Q&A
-                response = requests.post(
-                    f"{API_BASE}/ask",
-                    json={
-                        "role": role,
-                        "logs": logs_content[-4000:] if logs_content else "",
-                        "report": report,
-                        "question": prompt,
-                    },
-                )
-
-                if response.status_code == 200:
-                    answer = response.json()["answer"]
-                else:
-                    answer = "❌ Failed to get response from SOC AI."
+                # Send the full logs and analysis; the backend picks the lines
+                # relevant to the question within the model's token budget.
+                try:
+                    response = requests.post(
+                        f"{API_BASE}/ask",
+                        json={
+                            "role": role,
+                            "logs": logs_content or "",
+                            "report": {**(full_analysis or {}), **report},
+                            "question": prompt,
+                        },
+                        headers=API_HEADERS,
+                        timeout=180,
+                    )
+                    if response.status_code == 200:
+                        answer = response.json()["answer"]
+                    else:
+                        answer = f"❌ SOC AI error ({response.status_code}): {_error_detail(response)}"
+                except requests.RequestException as exc:
+                    answer = f"❌ Could not reach the backend ({exc.__class__.__name__})."
 
                 st.markdown(answer)
 

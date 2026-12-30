@@ -1,7 +1,8 @@
-from typing import Dict, Any, List
+from typing import Dict, Any, Iterable, List, Mapping
 from langchain_core.prompts import PromptTemplate
 from agents.base_agent import BaseAgent
-import re
+from services import signatures
+from services.text_utils import UNTRUSTED_NOTICE, wrap_untrusted
 
 
 class AttackDetectionAgent(BaseAgent):
@@ -9,7 +10,11 @@ class AttackDetectionAgent(BaseAgent):
     Agent specialized in detecting and explaining security attacks
     """
 
-    ATTACK_ANALYSIS_PROMPT = """You are a cybersecurity expert specializing in attack pattern recognition.
+    ATTACK_ANALYSIS_PROMPT = ("""You are a cybersecurity expert specializing in attack pattern recognition.
+
+"""
+        + UNTRUSTED_NOTICE
+        + """
 
 Analyze the following suspicious log entry and provide detailed analysis:
 
@@ -42,7 +47,7 @@ Provide a structured analysis with:
 
 7. **IOCs (Indicators of Compromise)**: Extract relevant IPs, URLs, patterns
 
-Be precise, technical, and actionable."""
+Be precise, technical, and actionable.""")
 
     def __init__(self, llm):
         super().__init__(llm, "AttackDetectionAgent")
@@ -51,59 +56,36 @@ Be precise, technical, and actionable."""
             input_variables=["log_entry", "context"],
         )
 
-        # Attack pattern signatures
-        self.attack_patterns = {
-            "sql_injection": [
-                r"(?i)(union.*select|select.*from|insert.*into|drop.*table|exec\(|execute\()",
-                r"(?i)('.*or.*'|\".*or.*\"|1=1|' or '1'='1)",
-            ],
-            "xss": [
-                r"(?i)(<script|javascript:|onerror=|onload=|<iframe)",
-            ],
-            "path_traversal": [
-                r"(?i)(\.\.\/|\.\.\\|%2e%2e|etc/passwd|windows/system32)",
-            ],
-            "command_injection": [
-                r"(?i)(;\s*(ls|cat|wget|curl|nc|bash|sh)\s|`.*`|\$\(.*\))",
-            ],
-            "brute_force": [
-                r"(?i)(failed.*login|authentication.*failed|invalid.*password).*\d+.*times",
-                r"(?i)multiple.*failed.*attempts",
-            ],
-            "ddos": [
-                r"(?i)(flood|ddos|dos attack|rate limit exceeded)",
-                r"(?i)connection.*refused.*high.*traffic",
-            ],
-            "malware": [
-                r"(?i)(malware|virus|trojan|ransomware|backdoor|rootkit)",
-            ],
-            "data_exfiltration": [
-                r"(?i)(unusual.*outbound|large.*data.*transfer|exfiltration)",
-            ],
-        }
+        # Attack pattern signatures (shared with the pre-filter and FP guard)
+        self.attack_patterns = signatures.ATTACK_PATTERNS
 
-    def execute(self, log_entry: str, context: str = "") -> Dict[str, Any]:
+    def execute(
+        self, log_entry: str, context: str = "", extra_patterns: Iterable[str] = ()
+    ) -> Dict[str, Any]:
         """
         Analyze a log entry for attacks
 
         Args:
             log_entry: Single log entry to analyze
             context: Additional context information
+            extra_patterns: Categories found by aggregate analysis (e.g. a
+                brute-force burst) that a single line cannot show on its own
 
         Returns:
             Detailed attack analysis
         """
         self.log_activity("Analyzing potential attack in log entry")
 
-        # First, detect attack type
         detected_attacks = self.detect_attack_type(log_entry)
+        for pattern in extra_patterns or ():
+            if pattern not in detected_attacks:
+                detected_attacks.append(pattern)
 
-        # Get detailed AI analysis
         chain = self.prompt | self.llm
         result = chain.invoke(
             {
-                "log_entry": log_entry,
-                "context": f"{context}\nDetected patterns: {', '.join(detected_attacks) if detected_attacks else 'Unknown'}",
+                "log_entry": wrap_untrusted(log_entry),
+                "context": f"{context}\nDetected patterns: {', '.join(detected_attacks) if detected_attacks else 'None (flagged by error/keyword filter)'}",
             }
         )
 
@@ -123,35 +105,38 @@ Be precise, technical, and actionable."""
         Returns:
             List of detected attack types
         """
-        detected = []
-
-        for attack_type, patterns in self.attack_patterns.items():
-            for pattern in patterns:
-                if re.search(pattern, log_entry):
-                    detected.append(attack_type)
-                    break
-
-        return detected
+        return signatures.detect_attack_types(log_entry)
 
     def batch_analyze(
-        self, log_entries: List[str], context: str = ""
+        self,
+        log_entries: List[str],
+        context: str = "",
+        extra_patterns: Mapping[str, List[str]] | None = None,
+        occurrences: Mapping[str, int] | None = None,
     ) -> List[Dict[str, Any]]:
         """
-        Analyze multiple log entries for attacks
+        Analyze multiple log entries for attacks.
+
+        Entries are expected to be pre-filtered as suspicious by the caller,
+        so every entry is analyzed. Single-line signatures are only one input;
+        aggregate detections are passed through ``extra_patterns``.
 
         Args:
             log_entries: List of log entries
             context: Additional context
+            extra_patterns: Per-entry categories from aggregate detection
+            occurrences: How many times each entry appeared in the logs
 
         Returns:
             List of attack analyses
         """
+        extra_patterns = extra_patterns or {}
+        occurrences = occurrences or {}
         results = []
 
         for entry in log_entries:
-            # Only analyze entries that look suspicious
-            if self.detect_attack_type(entry):
-                analysis = self.execute(entry, context)
-                results.append(analysis)
+            analysis = self.execute(entry, context, extra_patterns.get(entry, []))
+            analysis["occurrences"] = int(occurrences.get(entry, 1))
+            results.append(analysis)
 
         return results

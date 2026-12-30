@@ -42,7 +42,7 @@ soc_assistant/
 
 ### Prerequisites
 
-- **Python 3.9+**
+- **Python 3.10+**
 - **pip** (Python package manager)
 - **Groq API Key** (for LLM access) - Get one at [console.groq.com](https://console.groq.com)
 
@@ -55,11 +55,15 @@ soc_assistant/
    cd soc_assistant
    ```
 
-2. **Create a `.env` file** in the `backend` directory with your Groq API key:
+2. **Create a `.env` file** in the `backend` directory with your Groq API key and an API key for this service:
 
    ```
    GROQ_API_KEY=your_api_key_here
+   SOC_API_KEY=a-long-random-secret
    ```
+
+   Then create `frontend/.env` with the same `SOC_API_KEY` (and `API_URL` if the backend is not on `http://localhost:8000/api/chat`).
+   Generate a key with `python -c "import secrets; print(secrets.token_urlsafe(32))"`.
 
 3. **Install backend dependencies**
 
@@ -184,6 +188,32 @@ Create a `.env` file in the `backend` directory:
 ```env
 # Groq API Configuration
 GROQ_API_KEY=<your-groq-api-key>
+
+# Required. Every /api/chat route needs the header `X-API-Key: <SOC_API_KEY>`.
+# If unset, the API refuses all requests (HTTP 503) instead of running open.
+SOC_API_KEY=<long-random-secret>
+
+# Optional limits (defaults shown)
+MAX_LOG_CHARS=500000                 # max characters per uploaded log
+MAX_QUESTION_CHARS=2000              # max characters per chat question
+MAX_PROMPT_LOG_CHARS=12000           # log characters sent to the summary prompt
+MAX_ATTACK_ANALYSES=20               # per-entry LLM analyses per request
+MAX_CORRELATION_GROUPS=10            # correlation LLM calls per request
+ANALYZE_RATE_LIMIT_PER_MINUTE=5      # per client IP; 0 disables
+ASK_RATE_LIMIT_PER_MINUTE=30
+PDF_RATE_LIMIT_PER_MINUTE=30
+BRUTE_FORCE_THRESHOLD=5              # failed logins from one source that count as brute force
+
+# Optional: comma-separated scanner source IPs whose scan traffic may be
+# auto-classified as an authorized false positive. Scanner names alone never are.
+AUTHORIZED_SCANNER_IPS=
+```
+
+Create a `.env` file in the `frontend` directory:
+
+```env
+API_URL=http://localhost:8000/api/chat
+SOC_API_KEY=<same value as the backend>
 ```
 
 ### Streamlit Configuration
@@ -200,7 +230,19 @@ level = "info"
 
 ## 🧪 Testing
 
-To verify the setup is working:
+Automated tests use a fake LLM, so they need no Groq key or network access:
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+pytest
+
+cd ../frontend
+pip install -r requirements.txt pytest
+pytest
+```
+
+To verify a running setup:
 
 1. Check backend health:
 
@@ -219,23 +261,27 @@ To verify the setup is working:
 
 - **fastapi**: Web framework
 - **uvicorn**: ASGI server
-- **langchain**: LLM orchestration
+- **langchain-core**: LLM orchestration primitives
 - **langchain-groq**: Groq provider for LangChain
 - **python-dotenv**: Environment variable management
 - **pydantic**: Data validation
+- **reportlab**: PDF report generation
 
 ### Frontend
 
 - **streamlit**: Web UI framework
 - **requests**: HTTP client for API communication
+- **pandas**: Timeline chart data
 
 ## 🔒 Ethical Guidelines
 
 This assistant includes built-in ethical guardrails to ensure responsible usage:
 
 - **Defensive-Only Mode**: Designed exclusively for defensive security analysis
-- **Guardrail Checks** (`ethics/guardrails.py`): Validates requests before processing
-- **Role-Based Filtering**: Appropriate information disclosure per role
+- **Guardrail Checks** (`ethics/guardrails.py`): Blocks requests for offensive content before any tokens are spent
+- **Role-Based Filtering**: Executive/CEO/HR PDF reports omit IP addresses, raw log lines and CVE IDs
+- **Prompt-Injection Hardening**: Log text is fenced as untrusted data in every prompt, and an LLM "false positive" verdict can never lower the score of events that match attack signatures
+- **Authenticated API**: API key, request-size caps and per-client rate limits protect the LLM budget
 - **Transparent Operations**: All analysis and reasoning is auditable
 
 ## 🐛 Troubleshooting
@@ -244,7 +290,8 @@ This assistant includes built-in ethical guardrails to ensure responsible usage:
 
 - Ensure Python 3.9+ is installed: `python --version`
 - Check all dependencies are installed: `pip list`
-- Verify GROQ_API_KEY is set in `.env`
+- Verify GROQ_API_KEY and SOC_API_KEY are set in `.env`
+- HTTP 503 from the API means `SOC_API_KEY` is not set on the backend; HTTP 401 means the frontend's key does not match
 - Try running without `--reload` flag
 
 ### Frontend Can't Connect to Backend

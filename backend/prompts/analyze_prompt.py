@@ -1,9 +1,15 @@
-ANALYZE_PROMPT = """
+from services.text_utils import UNTRUSTED_NOTICE
+
+ANALYZE_PROMPT = (
+    """
 You are an ETHICAL, DEFENSIVE SOC AI assistant.
 
 {role}
 
 STRICT RULES:
+- """
+    + UNTRUSTED_NOTICE
+    + """
 - Defensive security only
 - NO commands, exploits, payloads, or attack instructions
 - You MAY describe defensive procedures and response phases
@@ -40,3 +46,4 @@ Logs:
 Pattern:
 {pattern}
 """
+)
